@@ -1,0 +1,1 @@
+async function h(l,r,f,n){const t=[];let a=0;const e=50;for(let o=0;t.length<=n;o+=e){const s=await l.jobs({...r,offset:o,limit:e});for(const c of s)if(!(c.end===null||a++<f)&&(t.push(c),t.length>n))break;if(s.length<e)break}return{rows:t.slice(0,n),next:t.length>n}}export{h as s};
