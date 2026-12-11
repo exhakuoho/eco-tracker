@@ -383,7 +383,7 @@
     return (c === 'x' ? r : (r & 0x3 | 0x8)).toString(16)
   }))
 
-  function createJob(body, recovered = false) {
+  function createJob(body, recovered = false, shared = null) {
     if (!body || typeof body !== 'object' || !body.details || !nonEmpty(body.request_id)) throw new HttpError(422, 'Invalid job request')
     const dev = device(body.device)
     if (dev.kind === 'facility') throw new HttpError(409, 'Facility devices cannot record product jobs')
@@ -403,7 +403,7 @@
     }
     const productType = latestType(details.product_type)
     if (!productType.active) throw new HttpError(409, 'Product type is inactive')
-    const start = recovered ? body.start : now()
+    const start = recovered ? body.start : shared ? shared.start : now()
     const end = recovered ? body.end : null
     validateWindow(body.device, start, end)
     if (recovered) {
@@ -412,7 +412,7 @@
       if (index >= t.length || t[index] > end) throw new HttpError(422, 'No evidence in selected interval')
     }
     const job = {
-      id: uuid(), request_id: body.request_id, device: body.device, start, end,
+      id: shared ? shared.id : uuid(), request_id: body.request_id, device: body.device, start, end,
       state: recovered ? 'Completed' : 'Idle', review: recovered ? 'pending' : 'recording',
       active_since: null, low_since: null, last_t: null, paused: 0,
       settings: clone(dev.config), details, version: 1, product_type_snapshot: productType, seq: ++state.seq,
@@ -1054,6 +1054,7 @@
       if (n === 3 && id === 'start' && method === 'POST') {
         const job = createJob(body)
         publish('job_updated', { id: job.id, device: job.device, state: job.state, review: job.review })
+        tabs?.postMessage({ kind: 'start', body, id: job.id, start: job.start })
         return json(job)
       }
       if (n === 2 && method === 'GET') {
@@ -1095,6 +1096,18 @@
   lastLive = seed()
   setInterval(liveTick, 2000)
 
+  // 同一瀏覽器的其他分頁（例如邊緣螢幕 /edge/）也跟著開始同一筆記錄，機台功率才會一致
+  const tabs = typeof BroadcastChannel === 'function' ? new BroadcastChannel('factoryjarvis-preview') : null
+  if (tabs) {
+    tabs.onmessage = ({ data }) => {
+      if (data?.kind !== 'start' || state.jobs.some(job => job.id === data.id)) return
+      try {
+        const job = createJob(data.body, false, { id: data.id, start: data.start })
+        publish('job_updated', { id: job.id, device: job.device, state: job.state, review: job.review })
+      } catch { /* 這個分頁的狀態已不同（例如同機台已有記錄），略過 */ }
+    }
+  }
+
   // 預覽版自動填入展示用金鑰（只存在這台瀏覽器）
   try {
     const storageKey = 'factoryjarvis.settings'
@@ -1123,5 +1136,5 @@
     }
   }
 
-  window.__FJ_PREVIEW__ = { keys: { operator: OP_KEY, admin: ADMIN_KEY }, state }
+  window.__FJ_PREVIEW__ = { keys: { operator: OP_KEY, admin: ADMIN_KEY }, state, lowerBound, midnightOf, dayKey, now }
 })()

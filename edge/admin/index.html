@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+<meta charset="UTF-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' https://static.cloudflareinsights.com; connect-src 'self' https://cloudflareinsights.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'none'" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Factory JAVIS — 設備管理（公開預覽版）</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { font-family: 'Segoe UI', sans-serif; background: #0f1923; color: #e0e0e0; min-height: 100vh; }
+  .header { background: #1a2736; padding: 16px 24px; border-bottom: 1px solid #2a3a4a; display: flex; align-items: center; gap: 16px; }
+  .header h1 { font-size: 20px; }
+  .header .sub { color: #8899aa; font-size: 13px; }
+  .container { max-width: 800px; margin: 0 auto; padding: 24px; }
+  .section { background: #1a2736; border-radius: 12px; padding: 20px; margin-bottom: 20px; }
+  .section h2 { font-size: 16px; margin-bottom: 16px; color: #60a5fa; }
+  button { background: #2563eb; color: white; border: none; padding: 8px 20px; border-radius: 8px; cursor: pointer; font-size: 14px; }
+  button:hover { background: #1d4ed8; }
+  button:disabled { background: #334155; cursor: not-allowed; }
+  button.danger { background: #dc2626; }
+  button.danger:hover { background: #b91c1c; }
+  table { width: 100%; border-collapse: collapse; margin-top: 12px; }
+  th, td { padding: 10px 12px; text-align: left; border-bottom: 1px solid #2a3a4a; font-size: 14px; }
+  th { color: #8899aa; font-size: 12px; text-transform: uppercase; }
+  input[type="text"] { background: #0f1923; border: 1px solid #2a3a4a; color: #e0e0e0; padding: 6px 10px; border-radius: 6px; font-size: 14px; width: 160px; }
+  .spinner { display: inline-block; width: 16px; height: 16px; border: 2px solid #334155; border-top-color: #60a5fa; border-radius: 50%; animation: spin 0.8s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .badge { font-size: 11px; padding: 2px 8px; border-radius: 10px; }
+  .badge.registered { background: #0d3320; color: #4ade80; }
+  .badge.new { background: #1e3a5f; color: #60a5fa; }
+  .empty { color: #556677; text-align: center; padding: 20px; }
+  .footer { text-align: center; padding: 20px; color: #334155; font-size: 12px; }
+</style>
+<script src="/demo/demo-api.js"></script>
+  <script src="/demo/edge-api.js"></script>
+  <script defer src="/demo/banner.js"></script>
+</head>
+<body>
+
+<div class="header">
+  <h1>Factory JAVIS</h1>
+  <span class="sub">設備管理</span>
+</div>
+
+<div class="container">
+
+  <div class="section">
+    <h2>已註冊設備</h2>
+    <div id="deviceList"><div class="empty">載入中...</div></div>
+  </div>
+
+  <div class="section">
+    <h2>掃描區網裝置</h2>
+    <button id="btnScan" onclick="doScan()">掃描 CozyLife 裝置</button>
+    <div id="scanResult"></div>
+  </div>
+
+</div>
+
+<div class="footer">Factory JAVIS Edge Admin</div>
+
+<script>
+async function loadDevices() {
+  const el = document.getElementById('deviceList');
+  try {
+    const res = await fetch('/admin/api/devices');
+    const devices = await res.json();
+    if (!devices.length) { el.innerHTML = '<div class="empty">尚未註冊任何設備</div>'; return; }
+    el.innerHTML = `<table><tr><th>名稱</th><th>IP</th><th>Device ID</th><th></th></tr>
+      ${devices.map(d => `<tr>
+        <td>${esc(d.name)}</td><td>${esc(d.ip)}</td><td style="font-size:12px;color:#8899aa">${esc(d.device_id)}</td>
+        <td><button class="danger" onclick="removeDevice('${esc(d.device_id)}')">移除</button></td>
+      </tr>`).join('')}</table>`;
+  } catch { el.innerHTML = '<div class="empty">載入失敗</div>'; }
+}
+
+async function removeDevice(id) {
+  if (!confirm('確定移除此設備？')) return;
+  await fetch(`/admin/api/devices/${id}`, { method: 'DELETE' });
+  loadDevices();
+}
+
+async function doScan() {
+  const btn = document.getElementById('btnScan');
+  const el = document.getElementById('scanResult');
+  btn.disabled = true;
+  el.innerHTML = '<div style="padding:12px"><span class="spinner"></span> 掃描中（約 5 秒）...</div>';
+
+  try {
+    const res = await fetch('/admin/api/scan');
+    const devices = await res.json();
+    if (!devices.length) { el.innerHTML = '<div class="empty">未找到任何 CozyLife 裝置</div>'; return; }
+    el.innerHTML = `<table><tr><th>IP</th><th>Device ID</th><th>RSSI</th><th>狀態</th><th>名稱</th><th></th></tr>
+      ${devices.map(d => `<tr>
+        <td>${esc(d.ip)}</td>
+        <td style="font-size:12px">${esc(d.device_id)}</td>
+        <td>${d.rssi} dBm</td>
+        <td>${d.registered ? '<span class="badge registered">已註冊</span>' : '<span class="badge new">新裝置</span>'}</td>
+        <td>${d.registered ? '' : `<input type="text" id="name_${esc(d.device_id)}" placeholder="輸入名稱">`}</td>
+        <td>${d.registered ? '' : `<button onclick="registerDevice('${esc(d.device_id)}','${esc(d.ip)}','${esc(d.mac)}')">註冊</button>`}</td>
+      </tr>`).join('')}</table>`;
+  } catch (e) { el.innerHTML = `<div class="empty">掃描失敗: ${e}</div>`; }
+  finally { btn.disabled = false; }
+}
+
+async function registerDevice(id, ip, mac) {
+  const nameEl = document.getElementById('name_' + id);
+  const name = nameEl ? nameEl.value.trim() : '';
+  if (!name) { alert('請輸入設備名稱'); return; }
+
+  await fetch('/admin/api/devices', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ device_id: id, name, ip, mac })
+  });
+
+  loadDevices();
+  doScan();
+}
+
+function esc(s) { const d = document.createElement('div'); d.textContent = s || ''; return d.innerHTML; }
+
+loadDevices();
+</script>
+</body>
+</html>

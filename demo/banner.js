@@ -8,6 +8,7 @@
       font: 13px/1.5 "Noto Sans TC Variable", "Noto Sans TC", system-ui, sans-serif; box-shadow: 0 8px 28px rgba(0, 0, 0, .35);
       backdrop-filter: blur(6px); }
     .fj-preview b { color: #5eead4; font-weight: 700; white-space: nowrap; }
+    .fj-preview a { color: #5eead4; white-space: nowrap; }
     .fj-preview button { flex: none; border: 1px solid rgba(219, 231, 243, .3); background: transparent; color: inherit;
       border-radius: 8px; padding: 4px 10px; font: inherit; cursor: pointer; }
     .fj-preview button:hover { border-color: #5eead4; color: #5eead4; }
@@ -17,7 +18,16 @@
   const bar = document.createElement('div')
   bar.className = 'fj-preview'
   bar.setAttribute('role', 'note')
-  bar.innerHTML = '<span><b>公開預覽版</b>　畫面中的機台、耗電與產品記錄全部是模擬資料；你的操作只存在這個瀏覽器分頁，重新整理就會重置。</span>'
+  const edge = location.pathname.startsWith('/edge')
+  const links = edge
+    ? '<a href="/">V2 主工作台</a> · <a href="/edge/">800×480 監控螢幕</a> · <a href="/edge/admin/">邊緣設備管理</a>'
+    : '<a href="/edge/" target="_blank" rel="noopener">邊緣 800×480 螢幕</a> · <a href="/edge/admin/" target="_blank" rel="noopener">邊緣設備管理</a>'
+  // 800×480 監控螢幕空間很小：只留一行精簡提示
+  const kiosk = location.pathname === '/edge/' || location.pathname === '/edge'
+  bar.innerHTML = kiosk
+    ? '<span><b>公開預覽版</b>　模擬資料　<a href="/">主工作台</a> · <a href="/edge/admin/">設備管理</a></span>'
+    : '<span><b>公開預覽版</b>　畫面中的機台、耗電與產品記錄全部是模擬資料；你的操作只存在這個瀏覽器，重新整理就會重置。　' + links + '</span>'
+  if (kiosk) bar.style.cssText = 'right:8px;bottom:8px;left:auto;padding:3px 4px 3px 10px;font-size:11px;gap:6px;max-width:none'
   const reset = document.createElement('button')
   reset.type = 'button'
   reset.textContent = '重置展示'

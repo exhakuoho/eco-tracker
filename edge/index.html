@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://static.cloudflareinsights.com; connect-src 'self' https://cloudflareinsights.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'none'" />
+  <meta name="viewport" content="width=800, initial-scale=1, user-scalable=no" />
+  <meta name="theme-color" content="#0d1117" />
+  <title>FACTORY JAVIS · 800x480（公開預覽版）</title>
+  <link rel="stylesheet" href="/edge/style.css" />
+</head>
+<body>
+
+  <header class="topbar">
+    <div class="t-left">
+      <span class="dot" id="conn-dot"></span>
+      <span class="t-brand">FACTORY JAVIS</span>
+    </div>
+    <div class="t-right">
+      <span class="t-m"><span class="t-k">HOST</span><span class="t-v" id="m-host">— / —</span></span>
+      <span class="t-m"><span class="t-k">DEV</span><span class="t-v" id="m-dev">— / —</span></span>
+      <span class="t-m"><span class="t-k">SMPL</span><span class="t-v" id="m-smpl">—</span></span>
+      <span class="t-m"><span class="t-k">DB</span><span class="t-v" id="m-db">— MB</span></span>
+      <span class="t-m"><span class="t-k clock" id="clock">--:--:--</span></span>
+    </div>
+  </header>
+
+  <section class="panel heatmap-panel">
+    <div class="ph">
+      <span class="ph-tag">[ DEVICE LOAD · 30 MIN ]</span>
+      <span class="ph-meta">
+        <span class="hm-scale">
+          <span class="hm-sw off" title="offline"></span>
+          <span class="hm-sw idle" title="idle"></span>
+          <span class="hm-sw lo" title="low"></span>
+          <span class="hm-sw md" title="med"></span>
+          <span class="hm-sw hi" title="high"></span>
+          <span class="hm-sw peak" title="peak"></span>
+        </span>
+        <span class="dim">0 → 500 W</span>
+      </span>
+    </div>
+    <div class="hm-wrap">
+      <div class="hm-grid" id="hm-grid">
+        <div class="hm-empty">waiting…</div>
+      </div>
+      <div class="hm-xaxis" id="hm-xaxis"></div>
+    </div>
+  </section>
+
+  <section class="mid-row">
+    <section class="panel chart-panel">
+      <div class="ph">
+        <span class="ph-tag">[ POWER · MULTI-SERIES ]</span>
+        <span class="ph-meta dim"><span id="chart-peak">0</span> W peak</span>
+      </div>
+      <div class="chart-wrap"><canvas id="chart"></canvas></div>
+    </section>
+
+    <aside class="kpi-stack">
+      <div class="kpi power">
+        <div class="kpi-lbl">POWER<span class="dim"> · W</span></div>
+        <div class="kpi-val"><span id="kpi-watt">0</span></div>
+        <div class="kpi-sub" id="kpi-watt-sub">—/— run</div>
+      </div>
+      <div class="kpi energy">
+        <div class="kpi-lbl">ENERGY<span class="dim"> · kWh</span></div>
+        <div class="kpi-val"><span id="kpi-kwh">0.00</span></div>
+        <div class="kpi-sub" id="kpi-kwh-sub">total —</div>
+      </div>
+      <div class="kpi cost">
+        <div class="kpi-lbl">COST<span class="dim"> · NT$</span></div>
+        <div class="kpi-val"><span id="kpi-cost">0</span></div>
+        <div class="kpi-sub dim">@ 5.5/kWh</div>
+      </div>
+      <div class="kpi co2">
+        <div class="kpi-lbl">CO₂<span class="dim"> · kg</span></div>
+        <div class="kpi-val"><span id="kpi-co2">0.00</span></div>
+        <div class="kpi-sub dim">@ 0.474 kg/kWh</div>
+      </div>
+    </aside>
+  </section>
+
+  <section class="dev-row" id="dev-row">
+    <div class="dev-empty">waiting for devices…</div>
+  </section>
+
+  <script src="/demo/demo-api.js"></script>
+  <script src="/demo/edge-api.js"></script>
+  <script defer src="/demo/banner.js"></script>
+  <script src="/edge/vendor/chart.umd.js"></script>
+  <script src="/edge/app.js"></script>
+</body>
+</html>
