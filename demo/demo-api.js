@@ -2,7 +2,7 @@
  * FactoryJarvis V2 公開預覽版 — 瀏覽器內模擬後端
  *
  * 把前端對 /v2/* 的 fetch 攔截下來，在訪客自己的瀏覽器裡回應。
- * 邏輯逐條移植自 V2 後端（statistics / energy / service / fsm / segments / dossiers / inventory）
+ * 邏輯逐條移植自 V2 後端（statistics / energy / service / fsm / segments / dossiers / inventory / factory / review）
  * 與一鍵 Demo 模擬包（seed_demo.py / live_sim.py）。
  * 所有資料皆為模擬；任何操作只存在這個分頁的記憶體裡，重新整理即重置，不會連到任何伺服器。
  */
@@ -349,6 +349,9 @@
     return out
   }
 
+  // review.py：已取消的記錄在資料裡仍是 pending＋Cancelled，對外才換算成 cancelled
+  const reviewOf = job => job.state === 'Cancelled' && job.review !== 'confirmed' ? 'cancelled' : job.review
+
   function summary(job, live = true) {
     const settlement = latestSettlement(job)
     let metrics = settlement ? settlement.metrics.total : null
@@ -359,7 +362,7 @@
     const energy = metrics ? metrics.energy_kwh : null
     return clone({
       id: job.id, device: job.device, start: job.start, end: job.end, state: job.state,
-      review: job.review, version: job.version, details: fullDetails(job.details),
+      review: reviewOf(job), version: job.version, details: fullDetails(job.details),
       product_type_snapshot: job.product_type_snapshot, file: null, metrics,
       lci: flows(job.details, energy, settlement ? settlement.metrics.factors : {}),
       provenance: 'simulation',
@@ -368,7 +371,8 @@
 
   function validateWindow(id, start, end, exclude = '') {
     if (end !== null && end <= start) throw new HttpError(422, 'End must follow start')
-    const overlap = state.jobs.some(job => job.device === id && job.id !== exclude
+    // 已取消的記錄不佔機台時段
+    const overlap = state.jobs.some(job => job.device === id && job.id !== exclude && reviewOf(job) !== 'cancelled'
       && (job.end === null || job.end > start) && (end === null || job.start < end))
     if (overlap) throw new HttpError(409, 'Time window overlaps another job')
   }
@@ -457,6 +461,7 @@
     const job = jobRow(id)
     if (job.version !== body.version) throw new HttpError(409, 'Refresh job before saving changes')
     if (job.end === null) throw new HttpError(409, 'Job is still recording')
+    if (reviewOf(job) === 'cancelled') throw new HttpError(409, 'Cancelled jobs cannot be edited')
     const old = clone(job)
     const start = body.start == null ? job.start : body.start
     const end = body.end == null ? job.end : body.end
@@ -507,7 +512,8 @@
   function jobSummaries({ device: id, product_type: type, start, end, review, limit, offset }) {
     return state.jobs
       .filter(job => (id == null || job.device === id) && (type == null || job.details.product_type === type)
-        && (start == null || job.start >= start) && (end == null || job.start < end) && (review == null || job.review === review))
+        && (start == null || job.start >= start) && (end == null || job.start < end)
+        && (review == null ? reviewOf(job) !== 'cancelled' : reviewOf(job) === review)) // 沒指定 review 時不含已取消
       .sort((a, b) => b.start - a.start || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
       .slice(offset, offset + limit)
       .map(job => summary(job, false))
@@ -619,7 +625,7 @@
   // ---------- dossiers.py ----------
   function revisionState(raw) {
     if (!raw) return null
-    return { start: raw.start, end: raw.end, review: raw.review, version: raw.version, details: fullDetails(raw.details) }
+    return { start: raw.start, end: raw.end, review: reviewOf(raw), version: raw.version, details: fullDetails(raw.details) }
   }
 
   function dossier(id) {
@@ -1021,6 +1027,18 @@
       return json(energySummary(devices, bucket, left, right))
     }
 
+    if (head === 'factory') {
+      authorize(key, 'operator')
+      if (id === 'monthly' && n === 3 && method === 'GET') return json(factoryMonthly(params.get('from') ?? '', params.get('to') ?? ''))
+      if (id === 'bills' && n === 3 && method === 'GET') {
+        const bills = billStore()
+        return json(monthRange(params.get('from') ?? '', params.get('to') ?? '').filter(month => bills[month]?.length).map(month => clone(bills[month][bills[month].length - 1])))
+      }
+      if (id === 'bills' && n === 3 && method === 'POST') return json(createBill(body), 201)
+      if (id === 'bills' && n === 4 && method === 'GET') return json(billHistory(sub))
+      if (id === 'bills' && n === 4 && method === 'PUT') return json(correctBill(sub, body))
+    }
+
     if (head === 'product-types') {
       if (n === 2 && method === 'GET') { authorize(key, 'operator'); return json(allLatestTypes()) }
       if (n === 2 && method === 'POST') {
@@ -1059,7 +1077,7 @@
       }
       if (n === 2 && method === 'GET') {
         const review = params.get('review')
-        if (review && !['recording', 'pending', 'confirmed'].includes(review)) throw new HttpError(422, 'Invalid review')
+        if (review && !['recording', 'pending', 'confirmed', 'cancelled'].includes(review)) throw new HttpError(422, 'Invalid review')
         const start = params.get('from') ? timeBound(params.get('from')) : null
         const end = params.get('to') ? timeBound(params.get('to')) : null
         if (start !== null && end !== null && start >= end) throw new HttpError(422, 'End must follow start')
@@ -1090,6 +1108,218 @@
       }
     }
     throw new HttpError(404, 'Not Found')
+  }
+
+  // ---------- factory.py（整廠評估：每月插座量測對照整廠電費單）----------
+  // 樣本只有最近幾天。更早的日子用「典型日 × 冷氣季節係數 × 每日 ±6 %」推算（同 V2 前端展示模式的 demoFactory.ts），
+  // 讓 12 個月趨勢與電費單對照有內容可看；燈具在四個月前有一週沒有量測，示範資料不完整的月份。
+  // 電費單只存在這個分頁的記憶體，重新整理即重置。不分攤到產品。
+  const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/
+  const DATE_RE = /^\d{4}-\d{2}-\d{2}$/
+  const MAX_MONTHS = 24
+  const DAY_S = 86400
+  const AC_SEASON = [0.12, 0.12, 0.25, 0.55, 0.95, 1.35, 1.6, 1.6, 1.3, 0.75, 0.35, 0.18] // 一月 = 0
+  const monthOf = t => dayKey(t).slice(0, 7)
+  const monthStart = month => midnightOf(month + '-01')
+  const weekdayOf = key => (new Date(key + 'T00:00:00Z').getUTCDay() + 6) % 7 // 0 = 週一
+  const dayNumber = key => Math.round(Date.parse(key + 'T00:00:00Z') / 86400000)
+  function shiftMonth(month, months) {
+    const [year, index] = month.split('-').map(Number)
+    return new Date(Date.UTC(year, index - 1 + months, 1)).toISOString().slice(0, 7)
+  }
+  function dayNoise(seed, index) {
+    let x = (Math.imul(seed, 374761393) + Math.imul(index, 668265263)) | 0
+    x = Math.imul(x ^ (x >>> 13), 1274126177)
+    x ^= x >>> 16
+    return (x >>> 0) / 4294967296
+  }
+  const factoryState = { anchor: now(), dataStart: null, typical: new Map(), bills: null }
+
+  function sampleStart() {
+    if (factoryState.dataStart === null) {
+      factoryState.dataStart = Math.min(...state.devices.map(dev => state.samples[dev.id].t.length ? state.samples[dev.id].t[0] : Infinity))
+    }
+    return factoryState.dataStart
+  }
+
+  // 樣本期間內完整日的平均用電（平日／假日分開）；缺其中一種時，假日以平日的四成估計
+  function typicalDay(dev) {
+    let cached = factoryState.typical.get(dev.id)
+    if (cached) return cached
+    const totals = { workday: [0, 0], weekend: [0, 0] }
+    const current = now(), today = dayKey(current)
+    for (let key = dayKey(sampleStart()); midnightOf(addDays(key, 1)) <= current; key = addDays(key, 1)) {
+      const start = midnightOf(key), end = midnightOf(addDays(key, 1))
+      const stats = daily(dev, key, start, end, start, end, today)
+      if (stats.covered_s < DAY_S * 0.99) continue
+      const bucket = weekdayOf(key) < 5 ? totals.workday : totals.weekend
+      bucket[0] += stats.kwh || 0
+      bucket[1]++
+    }
+    const workday = totals.workday[1] ? totals.workday[0] / totals.workday[1] : null
+    const weekend = totals.weekend[1] ? totals.weekend[0] / totals.weekend[1] : null
+    cached = { workday: workday ?? (weekend ?? 0), weekend: weekend ?? (workday ?? 0) * 0.4 }
+    factoryState.typical.set(dev.id, cached)
+    return cached
+  }
+
+  function modelledDay(dev, key) {
+    const ref = typicalDay(dev)
+    const base = weekdayOf(key) < 5 ? ref.workday : ref.weekend
+    const month = Number(key.slice(5, 7)) - 1
+    const anchorMonth = Number(monthOf(factoryState.anchor).slice(5)) - 1
+    const season = dev.id === 'SIM-AC' ? AC_SEASON[month] / AC_SEASON[anchorMonth] : 1
+    return base * season * (0.94 + 0.12 * dayNoise(31 + dev.id.length, dayNumber(key)))
+  }
+
+  function unplugged(dev, key) {
+    if (dev.id !== 'SIM-LIGHTS') return false
+    const day = Number(key.slice(8, 10))
+    return key.slice(0, 7) === shiftMonth(monthOf(factoryState.anchor), -4) && day >= 10 && day < 17
+  }
+
+  function factoryDevice(dev, start, end) {
+    const first = sampleStart(), today = dayKey(now())
+    let kwh = 0, covered = 0
+    for (let key = dayKey(start); midnightOf(key) < end; key = addDays(key, 1)) {
+      const dayStart = midnightOf(key), dayEnd = midnightOf(addDays(key, 1))
+      const left = Math.max(start, dayStart), right = Math.min(end, dayEnd)
+      if (right <= left) continue
+      const modelled = Math.min(right, first) // [left, modelled) 早於樣本，用推算
+      if (modelled > left && !unplugged(dev, key)) {
+        kwh += modelledDay(dev, key) * (modelled - left) / DAY_S
+        covered += modelled - left
+      }
+      if (right > first) {
+        const stats = daily(dev, key, dayStart, dayEnd, Math.max(left, first), right, today)
+        kwh += stats.kwh || 0
+        covered += stats.covered_s
+      }
+    }
+    return { id: dev.id, name: dev.name, kind: dev.kind, ...coverageFields(end - start, covered), observed_kwh: covered ? kwh : null, share: null }
+  }
+
+  function loadGroup(rows, kind) {
+    const members = rows.filter(row => !kind || row.kind === kind)
+    const duration = members.reduce((sum, row) => sum + row.duration_s, 0)
+    const covered = members.reduce((sum, row) => sum + row.covered_s, 0)
+    const energies = members.filter(row => row.observed_kwh !== null).map(row => row.observed_kwh)
+    return { ...coverageFields(duration, covered), device_count: members.length, observed_kwh: energies.length ? energies.reduce((a, b) => a + b, 0) : null }
+  }
+
+  function factoryMonth(month, bills) {
+    const start = monthStart(month), monthEnd = monthStart(shiftMonth(month, 1))
+    const end = Math.min(monthEnd, now())
+    const devices = [...state.devices].sort((a, b) => a.kind < b.kind ? -1 : a.kind > b.kind ? 1 : a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
+    const rows = devices.map(dev => factoryDevice(dev, start, end))
+    const facility = loadGroup(rows, 'facility')
+    for (const row of rows) row.share = row.kind === 'facility' && facility.observed_kwh ? (row.observed_kwh || 0) / facility.observed_kwh : null
+    const metered = loadGroup(rows)
+    const versions = bills[month]
+    const bill = versions && versions.length ? versions[versions.length - 1] : null
+    const difference = bill && metered.observed_kwh !== null ? bill.kwh - metered.observed_kwh : null
+    return {
+      month, start, end, in_progress: end < monthEnd, metered, facility, production: loadGroup(rows, 'production'),
+      devices: rows, bill: clone(bill), difference_kwh: difference, difference_ratio: difference !== null ? difference / bill.kwh : null,
+    }
+  }
+
+  function monthRange(first, last) {
+    if (!MONTH_RE.test(first) || !MONTH_RE.test(last)) throw new HttpError(422, 'Use YYYY-MM months')
+    if (last < first) throw new HttpError(422, 'End month must not precede start month')
+    const months = []
+    for (let month = first; month <= last; month = shiftMonth(month, 1)) {
+      months.push(month)
+      if (months.length > MAX_MONTHS) throw new HttpError(422, `Request at most ${MAX_MONTHS} months`)
+    }
+    return months
+  }
+
+  const withPrice = bill => ({ ...bill, price_per_kwh: bill.kwh ? bill.amount_twd / bill.kwh : null })
+
+  // 前 12 個月各一張模擬電費單：比插座量測多 6–14 %（沒裝插座的負載），夏月電價較高；兩個月前那張有一次更正
+  function billStore() {
+    if (factoryState.bills) return factoryState.bills
+    const bills = {}
+    const current = monthOf(factoryState.anchor)
+    for (let back = 12; back >= 1; back--) {
+      const month = shiftMonth(current, -back)
+      const metered = factoryMonth(month, {}).metered.observed_kwh || 0
+      const index = Number(month.slice(5))
+      const kwh = Math.round(metered * (1.06 + 0.08 * dayNoise(41, index)))
+      const price = index >= 6 && index <= 9 ? 4.95 : 4.38
+      const created = monthStart(shiftMonth(month, 1)) + 9 * DAY_S + 10 * 3600
+      const first = withPrice({
+        month, version: 1, kwh, amount_twd: Math.round(kwh * price),
+        period_start: `${shiftMonth(month, -1)}-08`, period_end: `${month}-07`, note: '台電電費單（模擬）',
+        entered_by: '王主管', reason: null, created_at: created,
+      })
+      bills[month] = [first]
+      if (back === 2) {
+        const typo = kwh + 100
+        bills[month] = [
+          withPrice({ ...first, kwh: typo, amount_twd: Math.round(typo * price) }),
+          withPrice({ ...first, version: 2, reason: '度數抄錯，依電費單更正', created_at: created + DAY_S }),
+        ]
+      }
+    }
+    factoryState.bills = bills
+    return bills
+  }
+
+  function factoryMonthly(first, last) {
+    const current = now(), bills = billStore()
+    return { timezone: 'Asia/Taipei', months: monthRange(first, last).filter(month => monthStart(month) < current).map(month => factoryMonth(month, bills)) }
+  }
+
+  function billHistory(month) {
+    const versions = MONTH_RE.test(month) ? billStore()[month] : null
+    if (!versions || !versions.length) throw new HttpError(404, 'No bill for this month')
+    return clone({ month, current: versions[versions.length - 1], versions })
+  }
+
+  function billValues(body) {
+    const text = (value, max) => value == null ? null : typeof value === 'string' && value.trim().length <= max ? value.trim() : undefined
+    const date = value => value == null || value === '' ? null : typeof value === 'string' && DATE_RE.test(value) && !Number.isNaN(Date.parse(value)) ? value : undefined
+    const values = {
+      kwh: body?.kwh, amount_twd: body?.amount_twd, period_start: date(body?.period_start), period_end: date(body?.period_end),
+      note: text(body?.note, 500), actor: text(body?.actor, 100),
+    }
+    if (typeof values.kwh !== 'number' || !Number.isFinite(values.kwh) || values.kwh <= 0) throw new HttpError(422, 'kwh must be greater than 0')
+    if (typeof values.amount_twd !== 'number' || !Number.isFinite(values.amount_twd) || values.amount_twd < 0) throw new HttpError(422, 'amount_twd must not be negative')
+    if (values.period_start === undefined || values.period_end === undefined) throw new HttpError(422, 'Use YYYY-MM-DD dates')
+    if (values.period_start && values.period_end && values.period_end < values.period_start) throw new HttpError(422, 'period_end must not precede period_start')
+    if (values.note === undefined) throw new HttpError(422, 'note is too long')
+    if (!values.actor) throw new HttpError(422, 'actor is required')
+    return { ...values, note: values.note || null }
+  }
+
+  function saveBill(month, version, values, reason) {
+    const bill = withPrice({
+      month, version, kwh: values.kwh, amount_twd: values.amount_twd, period_start: values.period_start, period_end: values.period_end,
+      note: values.note, entered_by: values.actor, reason, created_at: now(),
+    })
+    const bills = billStore()
+    ;(bills[month] = bills[month] || []).push(bill)
+    return clone(bill)
+  }
+
+  function createBill(body) {
+    const month = body?.month
+    if (typeof month !== 'string' || !MONTH_RE.test(month)) throw new HttpError(422, 'Use YYYY-MM months')
+    const values = billValues(body)
+    if (month > monthOf(now())) throw new HttpError(422, 'A bill cannot be entered for a future month')
+    if (billStore()[month]?.length) throw new HttpError(409, 'This month already has a bill; correct it instead')
+    return saveBill(month, 1, values, null)
+  }
+
+  function correctBill(month, body) {
+    const values = billValues(body)
+    if (!Number.isInteger(body.version) || body.version < 1) throw new HttpError(422, 'version is required')
+    if (!nonEmpty(body.reason) || body.reason.trim().length > 500) throw new HttpError(422, 'reason is required')
+    const current = billHistory(month).current
+    if (current.version !== body.version) throw new HttpError(409, 'The bill changed; refresh before correcting')
+    return saveBill(month, current.version + 1, values, body.reason.trim())
   }
 
   // ---------- 啟動 ----------
